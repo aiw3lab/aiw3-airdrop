@@ -1,6 +1,6 @@
 # aiw3-airdrop
 
-Smart contracts for AIW3 token airdrop and vesting, built with Solidity ^0.8.24 and OpenZeppelin libraries.
+Smart contracts for AIW3 token airdrop, vesting, and liquidity custody, built with Solidity ^0.8.24 and OpenZeppelin libraries.
 
 ## Contract Overview
 
@@ -8,6 +8,7 @@ Smart contracts for AIW3 token airdrop and vesting, built with Solidity ^0.8.24 
 |----------|------|---------|
 | Merkle Airdrop Claim | `MerkleAirdropClaim.sol` | Users claim airdrop tokens with a Merkle proof |
 | Category Vesting | `AIW3Vesting.sol` | Linear monthly token release by category |
+| Liquidity Vault | `LiquidityVault.sol` | On-chain multi-sig custody for liquidity tokens |
 
 ---
 
@@ -106,6 +107,67 @@ constructor(address token_, address initialOwner)
 
 ---
 
+## LiquidityVault — Liquidity Custody Vault
+
+### Overview
+
+An on-chain multi-signature vault for AIW3 liquidity tokens. Signers deposit tokens and execute withdrawals through a proposal-and-confirm flow. Governance changes (signer set, threshold, per-tx cap) also require multi-sig approval.
+
+### Withdrawal Flow
+
+```
+1. Any signer → proposeWithdraw(to, amount)
+2. Other signers → confirmWithdraw(id)
+3. At threshold → auto transfer (if not expired or cancelled)
+```
+
+### Security Design
+
+- **Multi-sig only**: No single Owner; all signers have equal rights
+- **Proposal expiry**: Withdraw and governance proposals expire after 7 days (`EXPIRY`)
+- **Multi-sig cancel**: Unexecuted withdraw proposals can be cancelled with threshold confirmations
+- **Per-tx cap**: `maxWithdrawAmount` limits each withdrawal (0 = unlimited)
+- **Governance via multi-sig**: Signer/threshold/cap changes require the same threshold
+- **Reentrancy protection**: Critical functions are guarded with `nonReentrant`
+
+### Governance Actions
+
+| Action | Function | Description |
+|--------|----------|-------------|
+| ChangeThreshold | `proposeChangeThreshold(newThreshold)` | Update required confirmation count |
+| AddSigner | `proposeAddSigner(newSigner)` | Add a new signer |
+| RemoveSigner | `proposeRemoveSigner(signer)` | Remove an existing signer |
+| ReplaceSigner | `proposeReplaceSigner(old, new)` | Replace a signer atomically |
+| SetMaxWithdraw | `proposeSetMaxWithdraw(newMax)` | Update per-tx withdraw cap |
+
+### Key Functions
+
+| Function | Caller | Description |
+|----------|--------|-------------|
+| `deposit(amount)` | Signer | Deposit tokens into the vault |
+| `proposeWithdraw(to, amount)` | Signer | Create a withdrawal proposal |
+| `confirmWithdraw(id)` | Signer | Confirm a withdrawal proposal |
+| `cancelWithdraw(id)` | Signer | Confirm cancellation of a proposal |
+| `confirmGov(id)` | Signer | Confirm a governance proposal |
+| `cancelGov(id)` | Signer | Cancel own unexecuted gov proposal (single confirm) |
+| `getRequest(id)` | Anyone | Query withdrawal proposal details |
+| `getGovRequest(id)` | Anyone | Query governance proposal details |
+| `signers()` / `signerCount()` | Anyone | Query signer list and count |
+| `tokenBalance()` | Anyone | Query vault token balance |
+
+### Constructor Parameters
+
+```solidity
+constructor(address token_, address[] memory signers_, uint256 threshold_, uint256 maxWithdrawAmount_)
+```
+
+- `token_`: AIW3 token address
+- `signers_`: Initial multi-sig signer list
+- `threshold_`: Confirmations required (`1 <= threshold <= signers.length`)
+- `maxWithdrawAmount_`: Per-transaction withdraw cap; `0` = unlimited
+
+---
+
 ## Dependencies
 
 - Solidity `^0.8.24`
@@ -122,3 +184,5 @@ constructor(address token_, address initialOwner)
 2. After deploying the airdrop contract, call `lockWithdrawals()` to permanently lock Owner withdrawal rights
 3. Assign Merkle root upload rights to a separate `merkleAdmin` address, isolated from the Owner
 4. For the vesting contract, call `configureDefaultStreams()` to set up all 5 categories, then fund incrementally via `deposit()`
+5. For the liquidity vault, deploy with a multi-sig signer set and a reasonable `maxWithdrawAmount`; fund via signer `deposit()` calls
+6. Use separate signer wallets for the liquidity vault; avoid reusing personal hot wallets
