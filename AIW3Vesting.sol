@@ -59,6 +59,8 @@ contract AIW3Vesting is Ownable, Pausable, ReentrancyGuard {
     mapping(uint8 => Stream) public streams;
     /// @notice Sum of all configured stream totals (for funding checks)
     uint256 public totalAllocated;
+    /// @notice Sum of tokens released across all categories (for funding gap calculation)
+    uint256 public globalReleased;
 
     event StreamConfigured(
         uint8 indexed category,
@@ -104,7 +106,7 @@ contract AIW3Vesting is Ownable, Pausable, ReentrancyGuard {
         if (category >= CATEGORY_COUNT) revert InvalidCategory();
         if (beneficiary == address(0)) revert ZeroAddress();
         if (total == 0) revert ZeroAmount();
-        if (scheduleMonths == 0 || cliffMonths > scheduleMonths) revert InvalidSchedule();
+        if (scheduleMonths == 0 || cliffMonths >= scheduleMonths) revert InvalidSchedule();
         if (vestDay == 0 || vestDay > 28) revert InvalidSchedule();
 
         Stream storage s = streams[category];
@@ -171,12 +173,11 @@ contract AIW3Vesting is Ownable, Pausable, ReentrancyGuard {
 
     /**
      * @notice Owner deposits vesting tokens. Cannot deposit more than remaining funding need.
-     * @dev remainingNeed = totalAllocated - currentBalance (floored at 0)
+     * @dev remainingNeed = (totalAllocated - globalReleased) - currentBalance (floored at 0)
      */
     function deposit(uint256 amount) external onlyOwner nonReentrant {
         if (amount == 0) revert ZeroAmount();
-        uint256 balance = token.balanceOf(address(this));
-        uint256 remainingNeed = totalAllocated > balance ? totalAllocated - balance : 0;
+        uint256 remainingNeed = remainingFundingNeed();
         if (amount > remainingNeed) revert ExcessDeposit();
         token.safeTransferFrom(msg.sender, address(this), amount);
         emit Deposited(msg.sender, amount);
@@ -201,6 +202,7 @@ contract AIW3Vesting is Ownable, Pausable, ReentrancyGuard {
         if (token.balanceOf(address(this)) < amount) revert InsufficientBalance();
 
         s.released += amount;
+        globalReleased += amount;
         token.safeTransfer(s.beneficiary, amount);
         emit Released(category, s.beneficiary, amount);
     }
@@ -281,18 +283,20 @@ contract AIW3Vesting is Ownable, Pausable, ReentrancyGuard {
     }
 
     /**
-     * @notice Whether contract token balance covers the full configured allocation sum
+     * @notice Whether contract token balance covers outstanding vesting liability
      */
     function isFullyFunded() public view returns (bool) {
-        return token.balanceOf(address(this)) >= totalAllocated;
+        uint256 liability = totalAllocated - globalReleased;
+        return token.balanceOf(address(this)) >= liability;
     }
 
     /**
-     * @notice Remaining tokens still needed to fully fund all configured streams
+     * @notice Remaining tokens still needed to fully fund outstanding vesting liability
      */
     function remainingFundingNeed() public view returns (uint256) {
+        uint256 liability = totalAllocated - globalReleased;
         uint256 balance = token.balanceOf(address(this));
-        return totalAllocated > balance ? totalAllocated - balance : 0;
+        return liability > balance ? liability - balance : 0;
     }
 
     function tokenBalance() external view returns (uint256) {

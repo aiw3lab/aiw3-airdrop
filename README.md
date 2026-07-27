@@ -22,13 +22,14 @@ Users prove they are on the whitelist via a Merkle tree and claim their allocate
 
 - **Role separation**: Only `merkleAdmin` can upload or update the Merkle root; the Owner cannot modify the root directly
 - **Owner permissions**: Can replace merkleAdmin, pause the contract, and deposit tokens
-- **Permanent withdrawal lock**: Owner can call `lockWithdrawals()` to permanently disable withdrawals (one-way, builds user trust)
+- **Permanent lock**: `lockWithdrawals()` permanently disables Owner `withdraw`, `setMerkleAdmin`, and `setMerkleRoot` (one-way)
+- **Domain-separated leaves**: Merkle leaves bind `chainId` and contract address to prevent cross-chain / cross-deployment replay
 - **Reentrancy protection**: Critical functions are guarded with `nonReentrant`
 
 ### Merkle Leaf Format
 
 ```
-leaf = keccak256(bytes.concat(keccak256(abi.encode(account, amount))))
+leaf = keccak256(bytes.concat(keccak256(abi.encode(chainId, address(this), account, amount))))
 ```
 
 ### Key Functions
@@ -41,7 +42,7 @@ leaf = keccak256(bytes.concat(keccak256(abi.encode(account, amount))))
 | `setMerkleAdmin(newAdmin)` | Owner | Replace the Merkle admin |
 | `deposit(amount)` | Owner | Deposit airdrop tokens into the contract |
 | `withdraw(to, amount)` | Owner | Withdraw tokens (disabled after lock) |
-| `lockWithdrawals()` | Owner | Permanently disable Owner withdrawals |
+| `lockWithdrawals()` | Owner | Permanently lock withdraw + merkle config changes |
 | `pause()` / `unpause()` | Owner | Pause or resume claiming |
 
 ### Constructor Parameters
@@ -52,7 +53,7 @@ constructor(address token_, address initialOwner, address merkleAdmin_)
 
 - `token_`: AIW3 token address
 - `initialOwner`: Contract owner (multisig recommended)
-- `merkleAdmin_`: Merkle root admin; defaults to Owner if `address(0)`
+- `merkleAdmin_`: Merkle root admin (multisig recommended); defaults to Owner if `address(0)`
 
 ---
 
@@ -77,8 +78,9 @@ Configures vesting schedules across 5 categories. Beneficiaries unlock tokens mo
 ### Security Design
 
 - **One-time configuration**: Each category stream can only be configured once and cannot be reconfigured
+- **Schedule validation**: `cliffMonths >= scheduleMonths` is rejected to prevent permanently locked funds
 - **Beneficiary self-custody**: Only the current beneficiary can change the beneficiary address; the Owner cannot
-- **Deposit cap**: `deposit()` cannot exceed the remaining funding need, preventing over-deposit
+- **Deposit cap**: `deposit()` cannot exceed remaining funding need; gap accounts for `globalReleased`
 - **Pausable**: Owner can pause `release()` operations
 
 ### Key Functions
@@ -93,7 +95,7 @@ Configures vesting schedules across 5 categories. Beneficiaries unlock tokens mo
 | `releasable(category)` | Anyone | Query currently claimable amount |
 | `vestedAmount(category, timestamp)` | Anyone | Query total vested amount at a given time |
 | `getAllStreams()` | Anyone | Batch read all 5 streams and releasable amounts |
-| `isFullyFunded()` | Anyone | Whether contract balance covers all configured allocations |
+| `isFullyFunded()` | Anyone | Whether balance covers outstanding liability (`totalAllocated - globalReleased`) |
 | `pause()` / `unpause()` | Owner | Pause or resume releases |
 
 ### Constructor Parameters
@@ -126,6 +128,7 @@ An on-chain multi-signature vault for AIW3 liquidity tokens. Signers deposit tok
 - **Multi-sig only**: No single Owner; all signers have equal rights
 - **Proposal expiry**: Withdraw and governance proposals expire after 7 days (`EXPIRY`)
 - **Multi-sig cancel**: Unexecuted withdraw proposals can be cancelled with threshold confirmations
+- **Active signer votes only**: Removed signers' confirmations do not count toward execution threshold
 - **Per-tx cap**: `maxWithdrawAmount` limits each withdrawal (0 = unlimited)
 - **Governance via multi-sig**: Signer/threshold/cap changes require the same threshold
 - **Reentrancy protection**: Critical functions are guarded with `nonReentrant`
@@ -152,6 +155,8 @@ An on-chain multi-signature vault for AIW3 liquidity tokens. Signers deposit tok
 | `cancelGov(id)` | Signer | Cancel own unexecuted gov proposal (single confirm) |
 | `getRequest(id)` | Anyone | Query withdrawal proposal details |
 | `getGovRequest(id)` | Anyone | Query governance proposal details |
+| `activeWithdrawConfirmCount(id)` | Anyone | Live confirm count from current signers only |
+| `activeGovConfirmCount(id)` | Anyone | Live gov confirm count from current signers only |
 | `signers()` / `signerCount()` | Anyone | Query signer list and count |
 | `tokenBalance()` | Anyone | Query vault token balance |
 
@@ -181,8 +186,9 @@ constructor(address token_, address[] memory signers_, uint256 threshold_, uint2
 ## Deployment Recommendations
 
 1. **Use a multisig wallet as Owner** to reduce single-point-of-failure risk
-2. After deploying the airdrop contract, call `lockWithdrawals()` to permanently lock Owner withdrawal rights
-3. Assign Merkle root upload rights to a separate `merkleAdmin` address, isolated from the Owner
-4. For the vesting contract, call `configureDefaultStreams()` to set up all 5 categories, then fund incrementally via `deposit()`
-5. For the liquidity vault, deploy with a multi-sig signer set and a reasonable `maxWithdrawAmount`; fund via signer `deposit()` calls
-6. Use separate signer wallets for the liquidity vault; avoid reusing personal hot wallets
+2. **Use a multisig wallet as merkleAdmin**, isolated from the Owner
+3. After deploying the airdrop contract, call `lockWithdrawals()` to permanently lock Owner withdrawal and merkle config changes
+4. When building the Merkle tree, include `chainId` and deployed contract address in each leaf (see leaf format above)
+5. For the vesting contract, call `configureDefaultStreams()` to set up all 5 categories, then fund incrementally via `deposit()`
+6. For the liquidity vault, deploy with a multi-sig signer set and a reasonable `maxWithdrawAmount`; fund via signer `deposit()` calls
+7. Use separate signer wallets for the liquidity vault; avoid reusing personal hot wallets

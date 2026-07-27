@@ -15,9 +15,10 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
  *      - Only merkleAdmin may call setMerkleRoot (Owner cannot upload roots directly)
  *      - Owner may still replace merkleAdmin / pause / deposit
  *      - Owner withdraw can be permanently locked via lockWithdrawals()
- *      - Recommend Owner = multisig on mainnet
+ *      - lockWithdrawals() also freezes merkleAdmin / merkleRoot changes
+ *      - Recommend Owner and merkleAdmin = multisig on mainnet
  *
- *      leaf = keccak256(bytes.concat(keccak256(abi.encode(account, amount))))
+ *      leaf = keccak256(bytes.concat(keccak256(abi.encode(chainId, address(this), account, amount))))
  */
 contract MerkleAirdropClaim is Ownable, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -63,6 +64,7 @@ contract MerkleAirdropClaim is Ownable, Pausable, ReentrancyGuard {
      * @notice Owner sets/replaces the wallet that may upload Merkle roots
      */
     function setMerkleAdmin(address newAdmin) external onlyOwner {
+        if (withdrawalsLocked) revert WithdrawalsAreLocked();
         if (newAdmin == address(0)) revert ZeroAddress();
         address old = merkleAdmin;
         merkleAdmin = newAdmin;
@@ -73,6 +75,7 @@ contract MerkleAirdropClaim is Ownable, Pausable, ReentrancyGuard {
      * @notice Upload or update the Merkle root (merkleAdmin only — not Owner)
      */
     function setMerkleRoot(bytes32 newRoot) external {
+        if (withdrawalsLocked) revert WithdrawalsAreLocked();
         if (msg.sender != merkleAdmin) revert NotMerkleAdmin();
         bytes32 oldRoot = merkleRoot;
         merkleRoot = newRoot;
@@ -88,7 +91,7 @@ contract MerkleAirdropClaim is Ownable, Pausable, ReentrancyGuard {
     }
 
     /**
-     * @notice Permanently disable Owner withdraw (one-way trust signal for mainnet)
+     * @notice Permanently disable Owner withdraw and freeze merkle configuration (one-way)
      */
     function lockWithdrawals() external onlyOwner {
         withdrawalsLocked = true;
@@ -143,7 +146,7 @@ contract MerkleAirdropClaim is Ownable, Pausable, ReentrancyGuard {
     }
 
     function _verify(address account, uint256 amount, bytes32[] calldata merkleProof) internal view returns (bool) {
-        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(account, amount))));
+        bytes32 leaf = keccak256(bytes.concat(keccak256(abi.encode(block.chainid, address(this), account, amount))));
         return MerkleProof.verify(merkleProof, merkleRoot, leaf);
     }
 }

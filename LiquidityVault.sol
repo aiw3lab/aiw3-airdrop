@@ -12,6 +12,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
  *      - Withdraw proposals expire after EXPIRY (7 days)
  *      - cancelWithdraw with threshold cancel confirmations
  *      - maxWithdrawAmount per proposal (0 = unlimited)
+ *      - Execution counts only confirmations from current signers (no ghost votes)
  *      - changeThreshold / addSigner / removeSigner / replaceSigner / setMaxWithdraw
  *        via multi-sig governance proposals (same threshold)
  *
@@ -174,7 +175,7 @@ contract LiquidityVault is ReentrancyGuard {
         emit WithdrawProposed(id, msg.sender, to, amount, block.timestamp);
         emit WithdrawConfirmed(id, msg.sender, 1);
 
-        if (req.confirmCount >= threshold) {
+        if (_activeWithdrawConfirmCount(req) >= threshold) {
             _executeWithdraw(id);
         }
     }
@@ -189,9 +190,10 @@ contract LiquidityVault is ReentrancyGuard {
 
         req.confirmed[msg.sender] = true;
         req.confirmCount += 1;
-        emit WithdrawConfirmed(id, msg.sender, req.confirmCount);
+        uint256 activeCount = _activeWithdrawConfirmCount(req);
+        emit WithdrawConfirmed(id, msg.sender, activeCount);
 
-        if (req.confirmCount >= threshold) {
+        if (activeCount >= threshold) {
             _executeWithdraw(id);
         }
     }
@@ -208,9 +210,10 @@ contract LiquidityVault is ReentrancyGuard {
 
         req.cancelConfirmed[msg.sender] = true;
         req.cancelCount += 1;
-        emit WithdrawCancelConfirmed(id, msg.sender, req.cancelCount);
+        uint256 activeCancelCount = _activeWithdrawCancelCount(req);
+        emit WithdrawCancelConfirmed(id, msg.sender, activeCancelCount);
 
-        if (req.cancelCount >= threshold) {
+        if (activeCancelCount >= threshold) {
             req.cancelled = true;
             emit WithdrawCancelled(id);
         }
@@ -241,12 +244,24 @@ contract LiquidityVault is ReentrancyGuard {
         return _requests[id].cancelConfirmed[signer];
     }
 
+    function activeWithdrawConfirmCount(uint256 id) external view returns (uint256) {
+        return _activeWithdrawConfirmCount(_requests[id]);
+    }
+
+    function activeWithdrawCancelCount(uint256 id) external view returns (uint256) {
+        return _activeWithdrawCancelCount(_requests[id]);
+    }
+
+    function activeGovConfirmCount(uint256 id) external view returns (uint256) {
+        return _activeGovConfirmCount(_govRequests[id]);
+    }
+
     function _executeWithdraw(uint256 id) internal {
         WithdrawRequest storage req = _requests[id];
         if (req.executed) revert AlreadyExecuted();
         if (req.cancelled) revert AlreadyCancelled();
         if (block.timestamp > req.createdAt + EXPIRY) revert ProposalExpired();
-        if (req.confirmCount < threshold) revert InsufficientConfirmations();
+        if (_activeWithdrawConfirmCount(req) < threshold) revert InsufficientConfirmations();
         if (token.balanceOf(address(this)) < req.amount) revert InsufficientBalance();
 
         req.executed = true;
@@ -303,9 +318,10 @@ contract LiquidityVault is ReentrancyGuard {
 
         req.confirmed[msg.sender] = true;
         req.confirmCount += 1;
-        emit GovConfirmed(id, msg.sender, req.confirmCount);
+        uint256 activeCount = _activeGovConfirmCount(req);
+        emit GovConfirmed(id, msg.sender, activeCount);
 
-        if (req.confirmCount >= threshold) {
+        if (activeCount >= threshold) {
             _executeGov(id);
         }
     }
@@ -361,7 +377,7 @@ contract LiquidityVault is ReentrancyGuard {
         emit GovProposed(id, action, addrA, addrB, value);
         emit GovConfirmed(id, msg.sender, 1);
 
-        if (req.confirmCount >= threshold) {
+        if (_activeGovConfirmCount(req) >= threshold) {
             _executeGov(id);
         }
     }
@@ -371,7 +387,7 @@ contract LiquidityVault is ReentrancyGuard {
         if (req.executed) revert AlreadyExecuted();
         if (req.cancelled) revert AlreadyCancelled();
         if (block.timestamp > req.createdAt + EXPIRY) revert ProposalExpired();
-        if (req.confirmCount < threshold) revert InsufficientConfirmations();
+        if (_activeGovConfirmCount(req) < threshold) revert InsufficientConfirmations();
 
         req.executed = true;
 
@@ -420,5 +436,38 @@ contract LiquidityVault is ReentrancyGuard {
             }
         }
         emit SignerRemoved(signer_);
+    }
+
+    function _activeWithdrawConfirmCount(WithdrawRequest storage req) internal view returns (uint256 count) {
+        uint256 len = _signers.length;
+        for (uint256 i = 0; i < len; i++) {
+            if (req.confirmed[_signers[i]]) {
+                unchecked {
+                    ++count;
+                }
+            }
+        }
+    }
+
+    function _activeWithdrawCancelCount(WithdrawRequest storage req) internal view returns (uint256 count) {
+        uint256 len = _signers.length;
+        for (uint256 i = 0; i < len; i++) {
+            if (req.cancelConfirmed[_signers[i]]) {
+                unchecked {
+                    ++count;
+                }
+            }
+        }
+    }
+
+    function _activeGovConfirmCount(GovRequest storage req) internal view returns (uint256 count) {
+        uint256 len = _signers.length;
+        for (uint256 i = 0; i < len; i++) {
+            if (req.confirmed[_signers[i]]) {
+                unchecked {
+                    ++count;
+                }
+            }
+        }
     }
 }
